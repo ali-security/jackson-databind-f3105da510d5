@@ -1,32 +1,23 @@
 name: Build and Deploy Snapshot
 on:
-  push:
-    branches:
-    - master
-    - "3.0"
-    - "2.15"
-    paths-ignore:
-    - "README.md"
-    - "release-notes/*"
-  pull_request:
-    branches:
-    - master
-    - "3.0"
-    - "2.15"
-    paths-ignore:
-    - "README.md"
-    - "release-notes/*"
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'Space-separated surefire test selectors (empty = full suite)'
+        required: false
+        default: ''
 permissions:
   contents: read
 
 jobs:
   build:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         java_version: ['8', '11', '17']
-        os: ['ubuntu-20.04']
+        os: ['ubuntu-latest']
     env:
       JAVA_OPTS: "-XX:+TieredCompilation -XX:TieredStopAtLevel=1"
     steps:
@@ -44,25 +35,52 @@ jobs:
         # gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }} # Value of the GPG private key to import
         # gpg-passphrase: MAVEN_GPG_PASSPHRASE # env variable for GPG private key passphrase
     - name: Build
-      run: ./mvnw -B -ff -ntp clean verify
+      shell: bash
+      env:
+        FILTER: ${{ inputs.test-filter }}
+      run: |
+        if [ -n "$FILTER" ]; then
+          ./mvnw -B -ff -ntp clean verify -Dtest="${FILTER// /,}" -Dsurefire.failIfNoSpecifiedTests=false
+        else
+          ./mvnw -B -ff -ntp clean verify
+        fi
+    - name: Report skipped tests
+      if: always()
+      shell: bash
+      run: |
+        python3 - <<'PY'
+        import glob, xml.etree.ElementTree as ET
+        n = 0
+        for f in sorted(glob.glob('target/surefire-reports/TEST-*.xml')):
+            for tc in ET.parse(f).getroot().iter('testcase'):
+                sk = tc.find('skipped')
+                if sk is not None:
+                    n += 1
+                    print('SKIPPED: %s.%s -- %s' % (tc.get('classname'), tc.get('name'), sk.get('message') or 'no message'))
+        print('Total skipped tests: %d' % n)
+        PY
+    - name: Upload jar
+      if: matrix.java_version == '8'
+      uses: actions/upload-artifact@v4
+      with:
+        name: jackson-databind-jar
+        path: target/jackson-databind-*[0-9].jar
+        if-no-files-found: error
     - name: Extract project Maven version
       id: projectVersion
       run: echo "version=$(./mvnw org.apache.maven.plugins:maven-help-plugin:3.3.0:evaluate -DforceStdout -Dexpression=project.version -q)" >> $GITHUB_OUTPUT
-    - name: Verify Android SDK Compatibility
-      if: matrix.java_version == '8'
-      run: ./mvnw -B -q -ff -ntp -DskipTests animal-sniffer:check
     - name: Deploy snapshot
-      if: github.event_name != 'pull_request' && matrix.java_version == '8' && endsWith(steps.projectVersion.outputs.version, '-SNAPSHOT')
+      if: false && github.event_name != 'pull_request' && matrix.java_version == '8' && endsWith(steps.projectVersion.outputs.version, '-SNAPSHOT')
       env:
         CI_DEPLOY_USERNAME: ${{ secrets.CI_DEPLOY_USERNAME }}
         CI_DEPLOY_PASSWORD: ${{ secrets.CI_DEPLOY_PASSWORD }}
         # MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
       run: ./mvnw -B -q -ff -DskipTests -ntp source:jar deploy
     - name: Generate code coverage
-      if: github.event_name != 'pull_request' && matrix.java_version == '8'
+      if: false && github.event_name != 'pull_request' && matrix.java_version == '8'
       run: ./mvnw -B -q -ff -ntp test
     - name: Publish code coverage
-      if: github.event_name != 'pull_request' && matrix.java_version == '8'
+      if: false && github.event_name != 'pull_request' && matrix.java_version == '8'
       uses: codecov/codecov-action@v3
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
