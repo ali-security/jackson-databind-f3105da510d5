@@ -21,6 +21,12 @@ public final class LaissezFaireSubTypeValidator
 
     public final static LaissezFaireSubTypeValidator instance = new LaissezFaireSubTypeValidator();
 
+    // Retain singleton-ness across JDK serialization, since identity of
+    // default instance matters for `MapperFeature.BLOCK_UNSAFE_POLYMORPHIC_BASE_TYPES`
+    protected Object readResolve() {
+        return instance;
+    }
+
     @Override
     public Validity validateBaseType(MapperConfig<?> ctxt, JavaType baseType) {
         return Validity.INDETERMINATE;
